@@ -1,94 +1,157 @@
-= eXo Monitoring stack
+= eXo Monitoring Stack
 :imagesdir: doc/images
 :toc:
 
-*status* : [big red]#beta#
+*status* : [big green]#stable#
 
-This repository aims to give a ready to use Monitoring stack for eXo Platform 5+.
-
-WARNING: this configuration should not be exposed to internet due to very few security constraints applied on this configuration (ex: Influxdb is open for read and write access)
-
+This repository provides a ready-to-use Observability stack for eXo Platform 6+,
+based on InfluxDB 2.x, Grafana 12.x, and Telegraf for metrics collection.
 
 == Architecture
 
+The stack is composed of the following containerized services:
+
+* *nginx* : Reverse proxy, single entry point for Grafana
+* *influxdb* : Time-series database (v2.7) with Flux query language
+* *grafana* : Dashboards and visualization (v12.x)
+* *grafanamysql* : MySQL backend for Grafana's metadata
+* *telegraf* : Metrics collection agent (optional, enabled via `--profile telegraf`)
+* *blackbox* : HTTP endpoint probing (optional, enabled via `--profile blackbox`)
+
 image::monitoring-stack-v1.png[]
 
-== install
+== Prerequisites
 
 [NOTE]
 ====
-prerequisites :
-
-* docker-compose 1.18+
-* docker 17.12.0-ce+
+* docker 24.0+
+* docker compose plugin (or docker-compose 2.20+)
 * internet connection
 ====
 
-First you need to checkout the project :
+== Quick Start
+
+Checkout the project:
 
 [source,bash]
 ----
-user@host:/opt/ $ git clone git@github.com:exoplatform/monitoring-stack.git
+git clone git@github.com:exoplatform/monitoring-stack.git /opt/monitoring-stack
 ----
 
-then create a `/opt/monitoring-stack/.env` file for your local configuration
+Create your `.env` file from the sample:
 
 [source,bash]
 ----
-user@host:/opt/monitoring-stack/ $ touch /opt/monitoring-stack/.env
+cp /opt/monitoring-stack/sample.env /opt/monitoring-stack/.env
 ----
 
-and update it according to your needs :
+Customize the credentials in `.env` as needed.
 
-[source,bash]
-./opt/monitoring-stack/.env
-----
-# DNS hostname for Grafana (your DNS need to be configured accordingly)
-VHOST_GRAFANA=grafana.my-domain.com
-# The mysql password for exo user
-DB_GRAFANA_USER_PASSWORD=database-secret-password
-# password of the first Grafana administrator
-GF_SECURITY_ADMIN_PASSWORD=admin-secret-password
-# DNS hostname for Influxdb (your DNS need to be configured accordingly)
-VHOST_INFLUXDB=influxdb.my-domain.com
-----
-
-Finally start the monitoring stack
+Start the core monitoring stack:
 
 [source,bash]
 ----
-user@host:/opt/monitoring-stack/ $ docker-compose -f /opt/monitoring-stack/docker-compose.yml up -d
+docker compose -f /opt/monitoring-stack/docker-compose.yml up -d
 ----
 
-NOTE: If you want to use host network instead of standard bridge network, start the monitoring stack with the following command :
-[source,bash]
-----
-user@host:/opt/monitoring-stack/ $ docker-compose -f /opt/monitoring-stack/docker-compose.yml -f /opt/monitoring-stack/docker-compose.network-host.yml  up -d
-----
+Open Grafana at http://grafana.docker.local and login with the credentials
+configured in your `.env` file.
 
+== Local Testing
 
-and go to http://grafana.my-domain.com and login with `admin` / `admin-secret-password`
-
-## local testing
-
-Add the following entries in your `/etc/hosts` file :
+Add these entries to your `/etc/hosts` file:
 
 [source]
 ----
 127.0.0.1 grafana.docker.local
-127.0.0.1 influxdb.docker.local
-127.0.0.1 traefik.docker.local
 ----
 
-Launch the monitoring stack with :
+Launch the stack:
 
 [source,bash]
 ----
-user@host:~/monitoring-stack $ docker-compose -f ./docker-compose.yml up -d
+docker compose -f ./docker-compose.yml up -d
 ----
 
-Then the following components are available :
+Then open http://grafana.docker.local in your browser.
 
-* Grafana : http://grafana.docker.local
-* Influxdb : http://influxdb.docker.local (no user interface)
-* Traefik : http://traefik.docker.local
+== Enabling Optional Services
+
+=== Telegraf (host metrics collection)
+
+[source,bash]
+----
+docker compose --profile telegraf up -d
+----
+
+Telegraf collects CPU, memory, disk, network, processes and Docker metrics
+from the host and writes them to InfluxDB.
+
+=== Blackbox Exporter (HTTP endpoint probing)
+
+[source,bash]
+----
+docker compose --profile blackbox up -d
+----
+
+The Blackbox Exporter probes HTTP endpoints and exposes Prometheus metrics
+that can be scraped by Telegraf and visualized in Grafana.
+
+Configure target endpoints in `blackbox/blackbox.yml`.
+
+== Host Networking Mode
+
+To run all services using the host network stack instead of bridge networking:
+
+[source,bash]
+----
+docker compose -f docker-compose.yml -f docker-compose.network-host.yml up -d
+----
+
+== InfluxDB Authentication
+
+InfluxDB 2.x has authentication enabled by default. All services in the stack
+communicate using the admin token configured via `INFLUXDB_ADMIN_TOKEN` in
+your `.env` file.
+
+For external access, use the InfluxDB v1-compatible API with the admin
+credentials:
+
+[source,bash]
+----
+curl -u "${INFLUXDB_ADMIN_USER}:${INFLUXDB_ADMIN_PASSWORD}" \
+  "http://influxdb:8086/query?db=monitoring&q=SHOW+MEASUREMENTS"
+----
+
+Or use the Flux API with the admin token:
+
+[source,bash]
+----
+curl -H "Authorization: Token ${INFLUXDB_ADMIN_TOKEN}" \
+  "http://influxdb:8086/api/v2/query?org=exo" \
+  --data 'from(bucket:"monitoring") |> range(start: -1h)'
+----
+
+== Grafana Datasources
+
+The stack provisions three InfluxDB datasources automatically:
+
+* `influxdb_flux` : Primary datasource using Flux query language (recommended)
+* `influxdb_exo` : InfluxQL datasource for backward-compatible queries
+* `influxdb_internal` : InfluxQL datasource for InfluxDB's own `_internal` metrics
+* `influxdb_jmeter` : InfluxQL datasource for JMeter performance test metrics
+
+New dashboards should use the `influxdb_flux` datasource with Flux queries.
+Existing dashboards using InfluxQL continue to work via the v1-compatible API.
+
+== Migrating from v1
+
+The stack has been upgraded from InfluxDB 1.7 to InfluxDB 2.7 and from
+Traefik to nginx. Key changes:
+
+* InfluxDB databases are now buckets under the `exo` organization
+* All services require authentication via tokens or user credentials
+* Traefik has been replaced with nginx as the reverse proxy
+* Telegraf is available as a host metrics agent (optional profile)
+* Blackbox Exporter is available for HTTP endpoint monitoring (optional profile)
+* The `traefik` InfluxDB database/bucket is no longer created automatically
